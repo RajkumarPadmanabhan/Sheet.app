@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spreadsheet maker</title>
+<meta name="claude:search" content="A spreadsheet maker web app. Type, paste or import data, edit cells, highlight them in different colors, and download as an Excel file or PDF.">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef3f1;--paper:#fff;--ink:#14241f;--line:#c5d3cd;--head:#dce7e2;--accent:#0d6b4f;--on:#fff;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101a17;--paper:#17231f;--ink:#e6efeb;--line:#34463f;--head:#21322c;--accent:#5fd0a8;--on:#082018;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101a17;--paper:#17231f;--ink:#e6efeb;--line:#34463f;--head:#21322c;--accent:#5fd0a8;--on:#082018;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:15px "Atkinson Hyperlegible",system-ui,sans-serif}
+h1{font-size:22px;margin:0 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}
+button,.file,#name{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:7px 11px;cursor:pointer}
+button.go{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:700}
+button[aria-pressed=true]{outline:2px solid var(--accent)}
+:focus-visible{outline:2px solid var(--accent)}
+.sw{width:32px;height:32px;padding:0;border-radius:50%}
+#wrap{overflow:auto;max-height:65vh;background:var(--paper);border:1px solid var(--line)}
+table{border-collapse:collapse}
+th,td{border:1px solid var(--line);padding:0}
+th{background:var(--head);position:sticky;top:0;min-width:44px;padding:6px;cursor:pointer;z-index:2;user-select:none}
+th.r{left:0;top:auto;z-index:1}
+td input{width:130px;border:0;background:transparent;color:inherit;font:inherit;padding:7px}
+td.h{color:#111}
+td.b input{font-weight:700}
+td.s{box-shadow:inset 0 0 0 2px var(--accent)}
+#status{min-height:20px;margin-top:8px}
+#file{position:absolute;opacity:0;width:1px}
+.file:focus-within{outline:2px solid var(--accent)}
+</style>
+</head>
+<body>
+<h1>Spreadsheet maker</h1>
+<div class="bar">
+<input id="name" value="My sheet" aria-label="File name">
+<label class="file">Import CSV or Excel<input id="file" type="file" accept=".csv,.tsv,.txt,.xlsx"></label>
+<button class="go" id="xlsx">Download Excel</button>
+<button class="go" id="pdf">Download PDF</button>
+</div>
+<div class="bar" id="colors"><span>Highlight</span></div>
+<div class="bar">
+<button id="bold">Bold</button><button id="range" aria-pressed="false">Select range</button>
+<button id="addR">Add row</button><button id="addC">Add column</button>
+<button id="delR">Delete rows</button><button id="delC">Delete columns</button>
+<button id="undo">Undo</button><button id="clear">Clear all data</button>
+</div>
+<div id="wrap"><table id="t"></table></div>
+<div id="status" role="status"></div>
+<p>Paste cells copied from Excel or Google Sheets into any cell. Drag to select several cells, or click a row number or column letter.</p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const COLORS=[["Yellow","#fff176"],["Green","#b9f6ca"],["Blue","#b3e5fc"],["Pink","#f8bbd0"],["Orange","#ffcc80"],["Purple","#e1bee7"],["No color",""]];
+const cell=(v="")=>({v,c:"",b:false});
+const blank=(r=15,c=6)=>Array.from({length:r},()=>Array.from({length:c},()=>cell()));
+let data=blank(),a=[0,0],z=[0,0],drag=false,history=[];
+try{const s=JSON.parse(localStorage.getItem("sheet"));if(s&&s.data[0].length){data=s.data;$("name").value=s.name}}catch(e){}
+const say=m=>$("status").textContent=m;
+function save(){try{localStorage.setItem("sheet",JSON.stringify({data,name:$("name").value}))}catch(e){}}
+function snap(){history.push(JSON.stringify(data));if(history.length>50)history.shift()}
+const letter=i=>(i>25?letter(Math.floor(i/26)-1):"")+String.fromCharCode(65+i%26);
+const bounds=()=>[Math.min(a[0],z[0]),Math.max(a[0],z[0]),Math.min(a[1],z[1]),Math.max(a[1],z[1])];
+function each(f){const [r1,r2,c1,c2]=bounds();for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)f(data[r][c],r,c)}
+function el(tag,parent,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent.append(e);return e}
+function render(){
+  const t=$("t");t.textContent="";
+  const h=el("tr",t);el("th",h,"");
+  data[0].forEach((_,c)=>el("th",h,letter(c)).onclick=()=>{a=[0,c];z=[data.length-1,c];paint()});
+  data.forEach((row,r)=>{
+    const tr=el("tr",t),th=el("th",tr,r+1);th.className="r";
+    th.onclick=()=>{a=[r,0];z=[r,row.length-1];paint()};
+    row.forEach((x,c)=>{
+      const td=el("td",tr),i=el("input",td);i.value=x.v;i.setAttribute("aria-label",letter(c)+(r+1));
+      i.onfocus=()=>i.dataset.old=JSON.stringify(data);
+      i.oninput=()=>{if(i.dataset.old){history.push(i.dataset.old);i.dataset.old=""}x.v=i.value;save();total()};
+      i.onkeydown=e=>{const d={Enter:1,ArrowDown:1,ArrowUp:-1}[e.key];if(!d)return;e.preventDefault();const n=t.rows[r+1+d];if(n&&r+d>=0){a=z=[r+d,c];n.cells[c+1].firstChild.focus();paint()}};
+      i.onpaste=e=>{const s=e.clipboardData.getData("text");if(/[\t\n]/.test(s.trim())){e.preventDefault();snap();put(parse(s,"\t"),r,c)}};
+      td.onpointerdown=e=>{if(e.shiftKey||$("range").getAttribute("aria-pressed")=="true")z=[r,c];else a=z=[r,c];drag=e.pointerType=="mouse";paint()};
+      td.onpointerenter=()=>{if(drag){z=[r,c];paint()}};
+    });
+  });
+  paint();save();
+}
+function paint(){
+  const [r1,r2,c1,c2]=bounds();
+  data.forEach((row,r)=>row.forEach((x,c)=>{
+    const td=$("t").rows[r+1].cells[c+1];
+    td.style.background=x.c;
+    td.className=(x.c?"h ":"")+(x.b?"b ":"")+(r>=r1&&r<=r2&&c>=c1&&c<=c2?"s":"");
+  }));total();
+}
+function total(){let s=0,n=0;each(x=>{const v=num(x.v);if(typeof v=="number"){s+=v;n++}});say(n>1?"Selected: "+n+" numbers, sum "+(+s.toFixed(4)):"")}
+const num=v=>/^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(v.trim())?Number(v):v;
+function parse(s,sep){
+  const rows=[[""]];let q=false;
+  for(let i=0;i<s.length;i++){const ch=s[i],row=rows[rows.length-1],k=row.length-1;
+    if(q){if(ch=='"'){if(s[i+1]=='"'){row[k]+='"';i++}else q=false}else row[k]+=ch}
+    else if(ch=='"'&&!row[k])q=true;else if(ch==sep)row.push("");else if(ch=="\n")rows.push([""]);else if(ch!="\r")row[k]+=ch}
+  if(rows.length>1&&rows[rows.length-1].join("")=="")rows.pop();return rows;
+}
+function grow(r,c){while(data[0].length<c)data.forEach(x=>x.push(cell()));while(data.length<r)data.push(data[0].map(()=>cell()))}
+function put(rows,r0,c0){grow(r0+rows.length,c0+Math.max(...rows.map(r=>r.length)));rows.forEach((row,r)=>row.forEach((v,c)=>data[r0+r][c0+c].v=v));render()}
+COLORS.forEach(([n,c])=>{const b=el("button",$("colors"),c?"":"✕");b.className="sw";b.style.background=c;b.title=n;b.setAttribute("aria-label",n);b.onclick=()=>{snap();each(x=>x.c=c);paint();save()}});
+document.onpointerup=()=>drag=false;
+$("name").oninput=save;
+$("bold").onclick=()=>{snap();let on=false;each(x=>on=on||!x.b);each(x=>x.b=on);paint();save()};
+$("range").onclick=e=>e.target.setAttribute("aria-pressed",e.target.getAttribute("aria-pressed")!="true");
+$("addR").onclick=()=>{snap();grow(data.length+1,0);render()};
+$("addC").onclick=()=>{snap();grow(0,data[0].length+1);render()};
+$("delR").onclick=()=>{snap();const [r1,r2]=bounds();data.splice(r1,r2-r1+1);if(!data.length)data=blank(1,6);a=z=[0,0];render()};
+$("delC").onclick=()=>{snap();const [,,c1,c2]=bounds();data.forEach(r=>{r.splice(c1,c2-c1+1);if(!r.length)r.push(cell())});a=z=[0,0];render()};
+$("undo").onclick=()=>{if(!history.length)return;data=JSON.parse(history.pop());a=z=[0,0];render()};
+$("clear").onclick=()=>{snap();data=blank();a=z=[0,0];$("name").value="My sheet";render();say("All data cleared. Press Undo to get your cells back.")};
+$("file").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    let rows;
+    if(/xlsx$/i.test(f.name)){const wb=new ExcelJS.Workbook();await wb.xlsx.load(await f.arrayBuffer());const ws=wb.worksheets[0];rows=[];
+      for(let r=1;r<=ws.rowCount;r++){const row=[];for(let c=1;c<=ws.columnCount;c++)row.push(ws.getRow(r).getCell(c).text||"");rows.push(row)}}
+    else{const s=await f.text();rows=parse(s,s.split("\n")[0].includes("\t")?"\t":",")}
+    snap();data=blank(1,1);a=z=[0,0];$("name").value=f.name.replace(/\.\w+$/,"");put(rows,0,0);
+  }catch(err){say("Could not read that file. Save it as .xlsx or .csv and import it again.")}
+  e.target.value="";
+};
+function used(){let r=0,c=0;data.forEach((row,i)=>row.forEach((x,j)=>{if(x.v||x.c){r=Math.max(r,i+1);c=Math.max(c,j+1)}}));return data.slice(0,r).map(x=>x.slice(0,c))}
+const dl=window.claude&&window.claude.use?window.claude.use("downloads"):Promise.resolve(null);
+async function give(ext,blob){
+  const filename=($("name").value.replace(/[\\/:*?"<>|]/g,"").trim()||"sheet")+ext;
+  try{const d=await dl;
+    if(d)await d.save({filename,data:blob});
+    else{const l=document.createElement("a");l.href=URL.createObjectURL(blob);l.download=filename;l.click()}
+    say("Download requested: "+filename);
+  }catch(e){say("The file was not saved. Press the download button to try again.")}
+}
+$("xlsx").onclick=async()=>{
+  const rows=used();if(!rows.length)return say("Add some data first, then download.");
+  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet("Sheet1");
+  rows.forEach((row,r)=>row.forEach((x,c)=>{const k=ws.getCell(r+1,c+1);k.value=x.v===""?null:num(x.v);
+    if(x.b)k.font={bold:true};if(x.c)k.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF"+x.c.slice(1)}};
+    k.border={top:{style:"thin"},left:{style:"thin"},bottom:{style:"thin"},right:{style:"thin"}}}));
+  rows[0].forEach((_,c)=>ws.getColumn(c+1).width=Math.min(50,Math.max(12,...rows.map(r=>r[c].v.length+2))));
+  give(".xlsx",new Blob([await wb.xlsx.writeBuffer()],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+};
+$("pdf").onclick=()=>{
+  const rows=used();if(!rows.length)return say("Add some data first, then download.");
+  const doc=new jspdf.jsPDF({orientation:rows[0].length>5?"landscape":"portrait"});
+  doc.text($("name").value,14,14);
+  doc.autoTable({startY:20,theme:"grid",horizontalPageBreak:true,styles:{textColor:20},body:rows.map(r=>r.map(x=>({content:x.v,styles:{fillColor:x.c||false,fontStyle:x.b?"bold":"normal"}})))});
+  give(".pdf",doc.output("blob"));
+};
+render();
+</script>
+</body>
+</html>
